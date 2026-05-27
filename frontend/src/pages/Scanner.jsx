@@ -32,7 +32,11 @@ const Scanner = () => {
       });
 
       setScanData(response.data);
-      toast.success(`Found ${response.data.total_candidates} gap-up candidates`);
+      if (response.data.total_candidates === 0) {
+        toast.warning('No result filings found for this date');
+      } else {
+        toast.success(`Found ${response.data.total_candidates} gap-up candidates from ${response.data.raw_company_count} filings`);
+      }
     } catch (error) {
       console.error('Scan error:', error);
       toast.error('Failed to scan. Please try again.');
@@ -128,7 +132,7 @@ const Scanner = () => {
         </Card>
 
         {/* Results */}
-        {scanData && (
+        {scanData && scanData.total_candidates > 0 && (
           <>
             {/* Summary Cards */}
             <SummaryCards data={scanData} />
@@ -191,6 +195,28 @@ const Scanner = () => {
               </div>
             </Card>
           </>
+        )}
+
+        {/* No filings found state */}
+        {scanData && scanData.total_candidates === 0 && (
+          <Card className="bg-[#121212] border border-[#EAB308] p-12 text-center" data-testid="no-filings-card">
+            <div className="max-w-lg mx-auto">
+              <AlertCircle className="h-12 w-12 text-[#EAB308] mx-auto mb-4" />
+              <h3 className="heading text-lg font-medium text-white mb-2">No Result Filings For This Date</h3>
+              <p className="text-sm text-[#A3A3A3] leading-relaxed mb-4">
+                No companies have filed board-meeting notices with NSE or BSE to declare results on{' '}
+                <span className="mono text-white">{format(new Date(scanData.scan_date), 'PPP')}</span>.
+              </p>
+              <p className="text-xs text-[#737373]">
+                Indian companies typically file their result-announcement schedule 7–14 days in advance.
+                Try a date closer to today, or check back later for upcoming filings.
+              </p>
+              <div className="mt-6 flex items-center justify-center gap-2 px-3 py-1 mx-auto w-fit bg-[rgba(234,179,8,0.1)] border border-[#EAB308]">
+                <Activity size={14} className="text-[#EAB308]" />
+                <span className="text-xs text-[#EAB308] mono">SOURCE: {scanData.data_source}</span>
+              </div>
+            </div>
+          </Card>
         )}
 
         {/* Empty State */}

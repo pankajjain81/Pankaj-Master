@@ -224,7 +224,7 @@ class AIAnalysisService:
     def __init__(self):
         self.api_key = os.environ.get('EMERGENT_LLM_KEY')
     
-    async def analyze_gap_up_potential(self, companies: List[dict], scan_date: str) -> List[GapUpCandidate]:
+    async def analyze_gap_up_potential(self, companies: List[dict], scan_date: str, tense_context: str = "TODAY (results being declared today)") -> List[GapUpCandidate]:
         """Use AI to analyze gap-up potential for companies"""
         try:
             # Create AI chat instance
@@ -260,6 +260,8 @@ class AIAnalysisService:
             companies_str = "\n".join(company_lines)
 
             prompt = f"""You are analyzing REAL companies that have officially filed board meeting notices with NSE/BSE for {scan_date} to declare their financial results.
+
+⏰ TENSE CONTEXT: {tense_context}
 
 Data Source: NSE Event Calendar (live) + BSE Corporate Actions (live)
 Total companies filed: {len(companies)}
@@ -443,18 +445,47 @@ async def scan_gap_up_stocks(request: ScanRequest):
         companies = nse_companies
         raw_count = len(nse_companies)
 
+        # NO companies have filed for this date — return empty (do NOT fall back to demo
+        # data, as that would mislead the user into thinking real results exist).
+        if not companies:
+            data_source = "No filings found"
+            scan_doc = {
+                "scan_date": request.date,
+                "market": request.market,
+                "data_source": data_source,
+                "raw_company_count": 0,
+                "total_candidates": 0,
+                "candidates": [],
+                "timestamp": datetime.now(timezone.utc).isoformat()
+            }
+            await db.scans.insert_one(scan_doc)
+            return ScanResponse(
+                scan_date=request.date,
+                total_candidates=0,
+                candidates=[],
+                scan_timestamp=scan_doc["timestamp"],
+                data_source=data_source,
+                raw_company_count=0,
+            )
+
         # Determine data source label
-        if companies:
-            data_source = "NSE Live" if not bse_actions else "NSE + BSE Live"
-        else:
-            companies = await data_service.get_fallback_companies(request.date)
-            data_source = "Demo (no live results for this date)"
+        data_source = "NSE Live" if not bse_actions else "NSE + BSE Live"
 
         # Cap input to AI at 30 to keep prompt size reasonable
         ai_input = companies[:30]
 
+        # Pass scan vs today context to AI so it phrases catalysts in correct tense
+        scan_dt = datetime.strptime(request.date, "%Y-%m-%d").date()
+        today = datetime.now(timezone.utc).date()
+        if scan_dt > today:
+            tense_context = "UPCOMING (board meetings scheduled in the future — predict gap-up based on signals BEFORE results are declared)"
+        elif scan_dt == today:
+            tense_context = "TODAY (results being declared today — focus on real-time gap-up potential)"
+        else:
+            tense_context = "PAST (results already declared — analyze actual outcome and historical gap-up)"
+
         # AI analysis for gap-up potential
-        candidates = await ai_service.analyze_gap_up_potential(ai_input, request.date)
+        candidates = await ai_service.analyze_gap_up_potential(ai_input, request.date, tense_context)
 
         # Limit to top 10 candidates
         candidates = candidates[:10]
