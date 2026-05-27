@@ -19,9 +19,18 @@ const Scanner = () => {
   const [scanning, setScanning] = useState(false);
   const [scanData, setScanData] = useState(null);
   const [calendarOpen, setCalendarOpen] = useState(false);
+  
+  // Max date is today
+  const maxDate = new Date();
 
   const handleScan = async () => {
     try {
+      // Validate date is not in the future
+      if (date > maxDate) {
+        toast.error('Cannot scan future dates. Please select today or a past date.');
+        return;
+      }
+      
       setScanning(true);
       toast.info('Scanning markets for gap-up candidates...');
 
@@ -103,6 +112,7 @@ const Scanner = () => {
                       setDate(newDate);
                       setCalendarOpen(false);
                     }}
+                    disabled={(date) => date > maxDate}
                     initialFocus
                     className="bg-[#121212] text-white"
                   />

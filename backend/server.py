@@ -41,6 +41,12 @@ logger = logging.getLogger(__name__)
 class ScanRequest(BaseModel):
     date: str
     market: Optional[str] = "both"  # bse, nse, or both
+    
+    @classmethod
+    def validate_market(cls, v):
+        if v not in ["bse", "nse", "both"]:
+            raise ValueError("Market must be 'bse', 'nse', or 'both'")
+        return v
 
 class SignalAnalysis(BaseModel):
     peer_beats: bool
@@ -411,6 +417,9 @@ async def scan_gap_up_stocks(request: ScanRequest):
         
         # AI analysis for gap-up potential
         candidates = await ai_service.analyze_gap_up_potential(companies, request.date)
+        
+        # Limit to top 10 candidates
+        candidates = candidates[:10]
         
         # Store scan in database
         scan_doc = {
