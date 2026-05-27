@@ -141,12 +141,34 @@ const Scanner = () => {
                     📊 Top {scanData.total_candidates} Gap Up Candidates
                   </h2>
                   <p className="text-xs text-[#737373] mt-1">
-                    {format(new Date(scanData.scan_date), 'MMMM dd, yyyy')} — Q4 FY26 Results Today
+                    {format(new Date(scanData.scan_date), 'MMMM dd, yyyy')} — {scanData.raw_company_count > 0 ? `${scanData.raw_company_count} companies filed results` : 'Q4 FY26 Results'}
                   </p>
                 </div>
-                <div className="flex items-center gap-2 px-3 py-1 bg-[rgba(59,130,246,0.1)] border border-[#3B82F6]">
-                  <TrendingUp size={14} className="text-[#3B82F6]" />
-                  <span className="text-xs text-[#3B82F6] mono">AI ANALYZED</span>
+                <div className="flex flex-col items-end gap-2">
+                  <div
+                    className={`flex items-center gap-2 px-3 py-1 border ${
+                      scanData.data_source?.includes('Live')
+                        ? 'bg-[rgba(34,197,94,0.1)] border-[#22C55E]'
+                        : 'bg-[rgba(234,179,8,0.1)] border-[#EAB308]'
+                    }`}
+                    data-testid="data-source-badge"
+                  >
+                    <Activity
+                      size={14}
+                      className={scanData.data_source?.includes('Live') ? 'text-[#22C55E]' : 'text-[#EAB308]'}
+                    />
+                    <span
+                      className={`text-xs mono ${
+                        scanData.data_source?.includes('Live') ? 'text-[#22C55E]' : 'text-[#EAB308]'
+                      }`}
+                    >
+                      {scanData.data_source || 'UNKNOWN'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 px-3 py-1 bg-[rgba(59,130,246,0.1)] border border-[#3B82F6]">
+                    <TrendingUp size={14} className="text-[#3B82F6]" />
+                    <span className="text-xs text-[#3B82F6] mono">AI ANALYZED</span>
+                  </div>
                 </div>
               </div>
 

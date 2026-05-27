@@ -73,81 +73,149 @@ class ScanResponse(BaseModel):
     total_candidates: int
     candidates: List[GapUpCandidate]
     scan_timestamp: str
+    data_source: str  # "NSE Live", "BSE Live", "NSE+BSE Live", or "Demo"
+    raw_company_count: int  # how many results-announcing companies were fetched live
 
 
 # Data fetching service
 class StockDataService:
     def __init__(self):
-        self.bse_url = "https://www.bseindia.com"
-        self.nse_url = "https://www.nseindia.com"
-    
-    async def fetch_bse_results_calendar(self, date_str: str):
-        """Fetch companies announcing results on BSE"""
-        try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                # BSE Corporate Announcements page
-                url = f"{self.bse_url}/corporates/corporate_act.aspx"
-                response = await client.get(url)
-                
-                # Parse HTML for companies with results
-                soup = BeautifulSoup(response.text, 'html.parser')
-                companies = self._parse_bse_results(soup, date_str)
-                return companies
-        except Exception as e:
-            logger.error(f"Error fetching BSE data: {e}")
-            return []
-    
+        self.bse_api = "https://api.bseindia.com/BseIndiaAPI/api"
+        self.nse_base = "https://www.nseindia.com"
+        self.headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "en-US,en;q=0.9",
+        }
+
     async def fetch_nse_results_calendar(self, date_str: str):
-        """Fetch companies announcing results on NSE"""
+        """Fetch companies announcing results on NSE via official event-calendar API.
+
+        date_str is in YYYY-MM-DD; NSE API expects DD-MM-YYYY.
+        """
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                # NSE Corporate Announcements
-                url = f"{self.nse_url}/companies-listing/corporate-filings-announcements"
-                headers = {
-                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-                }
-                response = await client.get(url, headers=headers)
-                
-                soup = BeautifulSoup(response.text, 'html.parser')
-                companies = self._parse_nse_results(soup, date_str)
+            # Convert YYYY-MM-DD -> DD-MM-YYYY
+            dt = datetime.strptime(date_str, "%Y-%m-%d")
+            from_date = dt.strftime("%d-%m-%Y")
+            to_date = from_date  # single day
+
+            async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+                # Step 1: Hit homepage to obtain cookies (NSE blocks direct API calls)
+                await client.get(
+                    f"{self.nse_base}/companies-listing/corporate-filings-event-calendar",
+                    headers={
+                        **self.headers,
+                        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9",
+                    },
+                )
+
+                # Step 2: Call the event-calendar JSON endpoint
+                api_url = f"{self.nse_base}/api/event-calendar"
+                response = await client.get(
+                    api_url,
+                    params={
+                        "index": "equities",
+                        "from_date": from_date,
+                        "to_date": to_date,
+                    },
+                    headers={
+                        **self.headers,
+                        "Referer": f"{self.nse_base}/companies-listing/corporate-filings-event-calendar",
+                    },
+                )
+
+                if response.status_code != 200:
+                    logger.warning(f"NSE returned {response.status_code}")
+                    return []
+
+                data = response.json()
+                if not isinstance(data, list):
+                    return []
+
+                # Filter for Financial Results only
+                companies = []
+                for item in data:
+                    purpose = (item.get("purpose") or "").lower()
+                    if "financial results" not in purpose:
+                        continue
+                    companies.append({
+                        "symbol": item.get("symbol", ""),
+                        "name": item.get("company", "").replace(" Limited", "").replace(" Ltd", "").strip(),
+                        "purpose": item.get("purpose", ""),
+                        "description": item.get("bm_desc", ""),
+                        "date": item.get("date", ""),
+                        "source": "NSE",
+                        "sector": "Unknown",  # Will be enriched by AI
+                    })
+
+                logger.info(f"NSE returned {len(companies)} companies with results on {date_str}")
                 return companies
+
         except Exception as e:
             logger.error(f"Error fetching NSE data: {e}")
             return []
-    
-    def _parse_bse_results(self, soup, date_str):
-        """Parse BSE HTML for companies"""
-        # Since actual parsing depends on BSE structure, using mock data structure
-        return []
-    
-    def _parse_nse_results(self, soup, date_str):
-        """Parse NSE HTML for companies"""
-        # Since actual parsing depends on NSE structure, using mock data structure
-        return []
-    
-    async def get_mock_companies(self, date_str: str):
-        """Return mock data for demonstration"""
+
+    async def fetch_bse_corp_actions(self, date_str: str):
+        """Fetch BSE corporate actions (dividends, splits) for the date as context."""
+        try:
+            dt = datetime.strptime(date_str, "%Y-%m-%d")
+            date_param = dt.strftime("%Y%m%d")
+
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                url = f"{self.bse_api}/DefaultData/w"
+                response = await client.get(
+                    url,
+                    params={
+                        "Fdate": date_param,
+                        "Tdate": date_param,
+                        "Purposecode": "",
+                        "strType": "R",
+                        "strCat": "-1",
+                        "strScrip": "",
+                    },
+                    headers={
+                        **self.headers,
+                        "Referer": "https://www.bseindia.com/",
+                        "Origin": "https://www.bseindia.com",
+                    },
+                )
+
+                if response.status_code != 200:
+                    return []
+
+                data = response.json()
+                if not isinstance(data, list):
+                    return []
+
+                actions = []
+                for item in data:
+                    actions.append({
+                        "symbol": item.get("short_name", ""),
+                        "name": item.get("long_name", "").replace(" Ltd", "").strip(),
+                        "purpose": item.get("Purpose", ""),
+                        "source": "BSE",
+                        "sector": "Unknown",
+                    })
+                logger.info(f"BSE returned {len(actions)} corporate actions on {date_str}")
+                return actions
+
+        except Exception as e:
+            logger.error(f"Error fetching BSE corporate actions: {e}")
+            return []
+
+    async def get_fallback_companies(self, date_str: str):
+        """Return curated demo list if live sources fail."""
         return [
-            {"symbol": "CUMMINSIND", "name": "Cummins India", "sector": "Industrial Manufacturing"},
-            {"symbol": "GILLETTE", "name": "Gillette India", "sector": "FMCG"},
-            {"symbol": "PGEL", "name": "PG Electroplast", "sector": "Electronics"},
-            {"symbol": "ELGIEQUIP", "name": "Elgi Equipments", "sector": "Industrial Equipment"},
-            {"symbol": "SWANENERGY", "name": "Swan Defence & Heavy Industries", "sector": "Defence"},
-            {"symbol": "ISGEC", "name": "ISGEC Heavy Engineering", "sector": "Capital Goods"},
-            {"symbol": "TCI", "name": "TCI Express", "sector": "Logistics"},
-            {"symbol": "SUPRIYA", "name": "Supriya Lifescience", "sector": "Pharma"},
-            {"symbol": "GABRIELIND", "name": "Gabriel India", "sector": "Auto Components"},
-            {"symbol": "ASAHIINDIA", "name": "Asahi India Glass", "sector": "Auto Components"},
-            {"symbol": "GOLDIAM", "name": "Goldiam International", "sector": "Jewellery"},
-            {"symbol": "TBZ", "name": "Tribhovandas Bhimji Zaveri", "sector": "Jewellery"},
-            {"symbol": "TIMETECHNO", "name": "Time Technoplast", "sector": "Packaging"},
-            {"symbol": "BATAINDIA", "name": "Bata India", "sector": "Footwear"},
-            {"symbol": "HIKAL", "name": "Hikal", "sector": "Pharma"},
-            {"symbol": "TVSSRICHAK", "name": "TVS Srichakra", "sector": "Auto Tyres"},
-            {"symbol": "STANLEY", "name": "Stanley Lifestyles", "sector": "Furniture"},
-            {"symbol": "DHARMAJ", "name": "Dharmaj Crop Guard", "sector": "Agrochemical"},
-            {"symbol": "KAMDHENU", "name": "Kamdhenu", "sector": "Steel"},
-            {"symbol": "BANSWRAS", "name": "Bannariamman Sugars", "sector": "Sugar"},
+            {"symbol": "CUMMINSIND", "name": "Cummins India", "sector": "Industrial Manufacturing", "purpose": "Financial Results", "source": "Demo"},
+            {"symbol": "GILLETTE", "name": "Gillette India", "sector": "FMCG", "purpose": "Financial Results", "source": "Demo"},
+            {"symbol": "PGEL", "name": "PG Electroplast", "sector": "Electronics", "purpose": "Financial Results", "source": "Demo"},
+            {"symbol": "ELGIEQUIP", "name": "Elgi Equipments", "sector": "Industrial Equipment", "purpose": "Financial Results", "source": "Demo"},
+            {"symbol": "SWANENERGY", "name": "Swan Defence & Heavy Industries", "sector": "Defence", "purpose": "Financial Results", "source": "Demo"},
+            {"symbol": "ISGEC", "name": "ISGEC Heavy Engineering", "sector": "Capital Goods", "purpose": "Financial Results", "source": "Demo"},
+            {"symbol": "TCIEXP", "name": "TCI Express", "sector": "Logistics", "purpose": "Financial Results", "source": "Demo"},
+            {"symbol": "SUPRIYA", "name": "Supriya Lifescience", "sector": "Pharma", "purpose": "Financial Results", "source": "Demo"},
+            {"symbol": "GABRIEL", "name": "Gabriel India", "sector": "Auto Components", "purpose": "Financial Results", "source": "Demo"},
+            {"symbol": "ASAHIINDIA", "name": "Asahi India Glass", "sector": "Auto Components", "purpose": "Financial Results", "source": "Demo"},
         ]
 
 
@@ -177,56 +245,75 @@ class AIAnalysisService:
                 Provide realistic, conservative estimates based on market conditions."""
             ).with_model("openai", "gpt-5.2")
             
-            # Prepare analysis prompt
-            companies_str = "\n".join([f"{i+1}. {c['name']} ({c['symbol']}) - Sector: {c['sector']}" for i, c in enumerate(companies[:20])])
-            
-            prompt = f"""Analyze the following companies announcing Q4 FY26 results on {scan_date}. 
-            For the top 10-20 companies, provide:
-            1. Company name and symbol
-            2. Key catalyst (specific earnings expectations, dividends, growth drivers)
-            3. Estimated gap-up percentage (conservative range like 3-5%, 5-8%)
-            4. Signal analysis (true/false for each of the 8 signals)
-            5. Sector classification
-            6. Market cap (Small/Mid/Large cap)
-            
-            Companies:
-            {companies_str}
-            
-            Return the analysis as a JSON array with this structure:
-            [{{
-                "rank": 1,
-                "company": "Company Name",
-                "symbol": "SYMBOL",
-                "key_catalyst": "Detailed catalyst explanation",
-                "estimated_gap_up": "⬆️ 5-8%",
-                "signals": {{
-                    "peer_beats": true,
-                    "sector_momentum": true,
-                    "analyst_upgrades": false,
-                    "volume_buildup": true,
-                    "order_wins": false,
-                    "fii_dii_flows": true,
-                    "technical_setup": true,
-                    "macro_tailwind": true
-                }},
-                "sector": "Sector Name",
-                "market_cap": "Large Cap"
-            }}]
-            
-            Focus on realistic market scenarios. Ensure variety in gap-up percentages and signal patterns."""
+            # Prepare analysis prompt with real NSE/BSE context
+            company_lines = []
+            for i, c in enumerate(companies[:30]):
+                line = f"{i+1}. {c['name']} ({c['symbol']})"
+                if c.get('purpose'):
+                    line += f" — Purpose: {c['purpose']}"
+                if c.get('bse_action'):
+                    line += f" | BSE Corp Action: {c['bse_action']}"
+                if c.get('description'):
+                    desc = c['description'][:200]
+                    line += f"\n   Description: {desc}"
+                company_lines.append(line)
+            companies_str = "\n".join(company_lines)
+
+            prompt = f"""You are analyzing REAL companies that have officially filed board meeting notices with NSE/BSE for {scan_date} to declare their financial results.
+
+Data Source: NSE Event Calendar (live) + BSE Corporate Actions (live)
+Total companies filed: {len(companies)}
+
+For your analysis, SELECT THE TOP 10 candidates from this list that have the highest gap-up potential based on:
+- Peer beats: same-sector competitors who reported strong numbers recently
+- Sector momentum: sector index outperformance vs Nifty
+- Analyst upgrades: recent PT hikes or buy notes
+- Volume buildup: accumulation/above-avg volume in last 5 sessions
+- Order wins: recent contract/order announcements
+- FII/DII flows: institutional buying in stock or sector
+- Technical setup: above key MAs, breakout, relative strength
+- Macro tailwinds: defence orders, PLI, gold/commodity prices, monsoon, etc.
+
+PRIORITIZE companies that have BOTH "Financial Results" purpose AND a known dividend/special announcement (these tend to gap higher).
+
+Real Companies Filing Results on {scan_date}:
+{companies_str}
+
+Return ONLY a valid JSON array (no markdown, no commentary) of exactly 10 entries, ranked best to worst gap-up potential:
+[{{
+    "rank": 1,
+    "company": "Exact Company Name (as given)",
+    "symbol": "EXACT_NSE_SYMBOL",
+    "key_catalyst": "Specific catalyst: dividend expectation, sector tailwind, peer beat, etc. Be concrete.",
+    "estimated_gap_up": "⬆️ 5-8%",
+    "signals": {{
+        "peer_beats": true,
+        "sector_momentum": true,
+        "analyst_upgrades": false,
+        "volume_buildup": true,
+        "order_wins": false,
+        "fii_dii_flows": true,
+        "technical_setup": true,
+        "macro_tailwind": true
+    }},
+    "sector": "Accurate sector (e.g., Pharma, IT, Auto, Banking)",
+    "market_cap": "Large Cap | Mid Cap | Small Cap"
+}}]
+
+Use realistic gap-up ranges (1-3%, 2-5%, 3-6%, 4-7%, 5-8%, 6-10%). Vary signal patterns — not every stock should have all 8 signals."""
             
             user_message = UserMessage(text=prompt)
-            
+
             # Add timeout for AI call
             try:
                 response = await asyncio.wait_for(
                     chat.send_message(user_message),
-                    timeout=20.0  # 20 second timeout
+                    timeout=45.0  # 45 second timeout for real-data analysis
                 )
-                
+
                 # Parse AI response
                 logger.info(f"AI Response received (length: {len(response)})")
-                
+
                 # Extract JSON from response
                 candidates = self._parse_ai_response(response)
                 if candidates:
@@ -276,111 +363,49 @@ class AIAnalysisService:
         return []
     
     def _get_fallback_data(self, companies: List[dict]) -> List[GapUpCandidate]:
-        """Fallback mock data if AI fails"""
-        fallback = [
-            {
-                "rank": 1,
-                "company": "Cummins India",
-                "symbol": "CUMMINSIND",
-                "key_catalyst": "PAT ₹521 Cr with strong export growth + ₹33.50 final dividend — beat estimates",
-                "estimated_gap_up": "⬆️ 5-8%",
-                "signals": {"peer_beats": True, "sector_momentum": True, "analyst_upgrades": True, "volume_buildup": True, "order_wins": True, "fii_dii_flows": True, "technical_setup": True, "macro_tailwind": True},
-                "sector": "Industrial Manufacturing",
-                "market_cap": "Large Cap"
-            },
-            {
-                "rank": 2,
-                "company": "Gillette India",
-                "symbol": "GILLETTE",
-                "key_catalyst": "Board meeting today; last year delivered 60% jump in Q4 net profit + 12% revenue growth + ₹112/share dividend; trend likely to continue",
-                "estimated_gap_up": "⬆️ 6-10%",
-                "signals": {"peer_beats": True, "sector_momentum": True, "analyst_upgrades": False, "volume_buildup": True, "order_wins": False, "fii_dii_flows": True, "technical_setup": True, "macro_tailwind": False},
-                "sector": "FMCG",
-                "market_cap": "Large Cap"
-            },
-            {
-                "rank": 3,
-                "company": "PG Electroplast",
-                "symbol": "PGEL",
-                "key_catalyst": "EMS/electronics sector on a strong run; high expectation of volume beat + margin expansion",
-                "estimated_gap_up": "⬆️ 4-7%",
-                "signals": {"peer_beats": True, "sector_momentum": True, "analyst_upgrades": True, "volume_buildup": True, "order_wins": True, "fii_dii_flows": False, "technical_setup": True, "macro_tailwind": True},
-                "sector": "Electronics",
-                "market_cap": "Mid Cap"
-            },
-            {
-                "rank": 4,
-                "company": "Elgi Equipments",
-                "symbol": "ELGIEQUIP",
-                "key_catalyst": "Q4 FY26 is the primary catalyst; PAT beat + positive FY27 guidance expected to trigger re-rating toward ₹860",
-                "estimated_gap_up": "⬆️ 4-7%",
-                "signals": {"peer_beats": True, "sector_momentum": True, "analyst_upgrades": True, "volume_buildup": False, "order_wins": True, "fii_dii_flows": True, "technical_setup": True, "macro_tailwind": False},
-                "sector": "Industrial Equipment",
-                "market_cap": "Mid Cap"
-            },
-            {
-                "rank": 5,
-                "company": "Swan Defence & Heavy Industries",
-                "symbol": "SWANENERGY",
-                "key_catalyst": "Defence sector tailwinds; order pipeline strong; potential strong beat",
-                "estimated_gap_up": "⬆️ 4-6%",
-                "signals": {"peer_beats": False, "sector_momentum": True, "analyst_upgrades": True, "volume_buildup": True, "order_wins": True, "fii_dii_flows": True, "technical_setup": True, "macro_tailwind": True},
-                "sector": "Defence",
-                "market_cap": "Small Cap"
-            },
-            {
-                "rank": 6,
-                "company": "ISGEC Heavy Engineering",
-                "symbol": "ISGEC",
-                "key_catalyst": "Capital goods upcycle; strong order book execution",
-                "estimated_gap_up": "⬆️ 3-6%",
-                "signals": {"peer_beats": True, "sector_momentum": True, "analyst_upgrades": False, "volume_buildup": True, "order_wins": True, "fii_dii_flows": False, "technical_setup": True, "macro_tailwind": True},
-                "sector": "Capital Goods",
-                "market_cap": "Mid Cap"
-            },
-            {
-                "rank": 7,
-                "company": "TCI Express",
-                "symbol": "TCI",
-                "key_catalyst": "Logistics recovery + improved margins; likely earnings beat",
-                "estimated_gap_up": "⬆️ 3-5%",
-                "signals": {"peer_beats": True, "sector_momentum": False, "analyst_upgrades": False, "volume_buildup": False, "order_wins": False, "fii_dii_flows": True, "technical_setup": True, "macro_tailwind": False},
-                "sector": "Logistics",
-                "market_cap": "Mid Cap"
-            },
-            {
-                "rank": 8,
-                "company": "Supriya Lifescience",
-                "symbol": "SUPRIYA",
-                "key_catalyst": "Pharma API; export-led recovery story; likely beat",
-                "estimated_gap_up": "⬆️ 3-5%",
-                "signals": {"peer_beats": True, "sector_momentum": True, "analyst_upgrades": False, "volume_buildup": False, "order_wins": False, "fii_dii_flows": False, "technical_setup": True, "macro_tailwind": False},
-                "sector": "Pharma",
-                "market_cap": "Small Cap"
-            },
-            {
-                "rank": 9,
-                "company": "Gabriel India",
-                "symbol": "GABRIELIND",
-                "key_catalyst": "Auto components benefiting from 2W/PV volume growth",
-                "estimated_gap_up": "⬆️ 3-5%",
-                "signals": {"peer_beats": True, "sector_momentum": True, "analyst_upgrades": False, "volume_buildup": True, "order_wins": False, "fii_dii_flows": True, "technical_setup": False, "macro_tailwind": True},
-                "sector": "Auto Components",
-                "market_cap": "Mid Cap"
-            },
-            {
-                "rank": 10,
-                "company": "Asahi India Glass",
-                "symbol": "ASAHIINDIA",
-                "key_catalyst": "Auto glass structural demand; likely margin improvement",
-                "estimated_gap_up": "⬆️ 3-5%",
-                "signals": {"peer_beats": False, "sector_momentum": True, "analyst_upgrades": False, "volume_buildup": True, "order_wins": False, "fii_dii_flows": False, "technical_setup": True, "macro_tailwind": True},
-                "sector": "Auto Components",
-                "market_cap": "Mid Cap"
-            }
-        ]
-        
-        return [GapUpCandidate(**item) for item in fallback[:len(companies)]]
+        """Generate fallback candidates from REAL fetched companies if AI parsing fails.
+
+        Builds neutral analytical entries so the user still sees the real
+        companies that filed results, even when the AI step itself fails.
+        """
+        candidates = []
+        for i, c in enumerate(companies[:10]):
+            purpose = c.get('purpose', 'Financial Results')
+            description = c.get('description', '')
+            bse_action = c.get('bse_action', '')
+
+            catalyst_parts = [f"Filed: {purpose}"]
+            if bse_action:
+                catalyst_parts.append(f"BSE corp action: {bse_action}")
+            if description:
+                catalyst_parts.append(description[:160])
+            catalyst = " — ".join(catalyst_parts) if catalyst_parts else "Board meeting for financial results"
+
+            # Neutral signal estimation: assume dividend-paying = stronger
+            has_dividend = "dividend" in purpose.lower() or "dividend" in bse_action.lower()
+            estimated = "⬆️ 2-5%" if has_dividend else "⬆️ 1-3%"
+
+            candidates.append(GapUpCandidate(
+                rank=i + 1,
+                company=c['name'],
+                symbol=c['symbol'],
+                key_catalyst=catalyst,
+                estimated_gap_up=estimated,
+                signals=SignalAnalysis(
+                    peer_beats=False,
+                    sector_momentum=False,
+                    analyst_upgrades=False,
+                    volume_buildup=False,
+                    order_wins=False,
+                    fii_dii_flows=False,
+                    technical_setup=False,
+                    macro_tailwind=has_dividend,
+                ),
+                sector=c.get('sector', 'Unknown'),
+                market_cap=None,
+            ))
+
+        return candidates
 
 
 # Initialize services
@@ -396,49 +421,66 @@ async def root():
 
 @api_router.post("/scanner/scan", response_model=ScanResponse)
 async def scan_gap_up_stocks(request: ScanRequest):
-    """Main endpoint to scan for gap-up candidates"""
+    """Main endpoint to scan for gap-up candidates using real-time NSE/BSE data."""
     try:
         logger.info(f"Scanning for date: {request.date}, market: {request.market}")
-        
-        # Fetch companies announcing results
-        companies = []
-        
-        if request.market in ["bse", "both"]:
-            bse_companies = await data_service.fetch_bse_results_calendar(request.date)
-            companies.extend(bse_companies)
-        
+
+        # Fetch live data
+        nse_companies = []
+        bse_actions = []
         if request.market in ["nse", "both"]:
             nse_companies = await data_service.fetch_nse_results_calendar(request.date)
-            companies.extend(nse_companies)
-        
-        # Use mock data if no real data fetched
-        if not companies:
-            companies = await data_service.get_mock_companies(request.date)
-        
+        if request.market in ["bse", "both"]:
+            bse_actions = await data_service.fetch_bse_corp_actions(request.date)
+
+        # Merge: enrich NSE result-announcing companies with BSE corp action context
+        bse_by_name = {a["name"].upper(): a for a in bse_actions}
+        for c in nse_companies:
+            key = c["name"].upper()
+            if key in bse_by_name:
+                c["bse_action"] = bse_by_name[key]["purpose"]
+
+        companies = nse_companies
+        raw_count = len(nse_companies)
+
+        # Determine data source label
+        if companies:
+            data_source = "NSE Live" if not bse_actions else "NSE + BSE Live"
+        else:
+            companies = await data_service.get_fallback_companies(request.date)
+            data_source = "Demo (no live results for this date)"
+
+        # Cap input to AI at 30 to keep prompt size reasonable
+        ai_input = companies[:30]
+
         # AI analysis for gap-up potential
-        candidates = await ai_service.analyze_gap_up_potential(companies, request.date)
-        
+        candidates = await ai_service.analyze_gap_up_potential(ai_input, request.date)
+
         # Limit to top 10 candidates
         candidates = candidates[:10]
-        
+
         # Store scan in database
         scan_doc = {
             "scan_date": request.date,
             "market": request.market,
+            "data_source": data_source,
+            "raw_company_count": raw_count,
             "total_candidates": len(candidates),
             "candidates": [c.model_dump() for c in candidates],
             "timestamp": datetime.now(timezone.utc).isoformat()
         }
-        
+
         await db.scans.insert_one(scan_doc)
-        
+
         return ScanResponse(
             scan_date=request.date,
             total_candidates=len(candidates),
             candidates=candidates,
-            scan_timestamp=scan_doc["timestamp"]
+            scan_timestamp=scan_doc["timestamp"],
+            data_source=data_source,
+            raw_company_count=raw_count,
         )
-    
+
     except Exception as e:
         logger.error(f"Scan error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
