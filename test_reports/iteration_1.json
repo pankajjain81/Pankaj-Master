@@ -1,0 +1,34 @@
+{
+  "summary": "End-to-end testing of Gap-Up Scanner (BSE/NSE) completed. Backend pytest suite (5 tests) all passed; frontend Playwright flow validated date picker, scan trigger, AI results rendering, row expansion with 8 signals, summary cards, disclaimer, and toast notifications.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/backend_test.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "BSE/NSE scraping returns empty (parsers are stubs) so the app always falls back to mock_companies; this is acceptable for MVP but should be highlighted to the user — 'real-time scraping' claim is effectively static data fed into GPT-5.2.",
+    "/api/scanner/scan stores every scan into MongoDB with no cleanup/index — consider TTL or capped collection to prevent unbounded growth.",
+    "ScanRequest.market is not validated against allowed values ('bse'|'nse'|'both'); use Literal/enum to reject invalid inputs (currently treated as no market).",
+    "AI prompt asks for 10-20 candidates but the backend trusts whatever AI returns; consider clamping to 10 to match UI heading 'Top 10'.",
+    "Frontend Scanner.jsx has no max-date guard on the date picker — future dates are allowed and produce mock data without warning."
+  ],
+  "updated_files": [
+    "/app/backend/tests/backend_test.py"
+  ],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": "N/A (no auth)",
+  "seed_data_creation": "None; tests use date 2026-01-15 with default mock companies.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend pytest at /app/backend/tests/backend_test.py covers root, scan (both/bse), validation 422, and history. Scan takes ~20-30s due to GPT-5.2 call (with 20s timeout fallback). Frontend testids verified: app-title, control-bar, date-picker-button, scan-button, results-title, candidates-table, candidate-row-{rank}.",
+  "rca of the issue": "No issues found."
+}
